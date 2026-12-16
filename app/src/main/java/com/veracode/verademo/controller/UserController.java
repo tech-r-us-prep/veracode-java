@@ -8,6 +8,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.io.UnsupportedEncodingException;
+import java.net.URLEncoder;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -18,6 +20,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
+import java.util.Objects;
 import java.util.Properties;
 
 import javax.mail.Message;
@@ -39,6 +42,7 @@ import com.veracode.verademo.utils.Utils;
 import org.apache.log4j.LogManager;
 import org.apache.log4j.Logger;
 import org.mindrot.jbcrypt.BCrypt;
+import org.owasp.encoder.Encode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Scope;
 import org.springframework.core.env.Environment;
@@ -144,110 +148,99 @@ public class UserController {
 			nextView = Utils.redirect("feed");
 		}
 
-		Connection connect = null;
-		/* START BAD CODE */
-		Statement sqlStatement = null;
-		/* END BAD CODE */
-		/* START GOOD CODE
-		PreparedStatement sqlStatement = null;
-        /* END GOOD CODE */
 		try {
 			// Get the Database Connection
-			logger.info("Creating the Database connection");
+			try {
+				logger.info("Creating the Database connection");
+			} catch (Exception e) {
+				logger.error(e);
+			}
 			Class.forName("com.mysql.jdbc.Driver");
-			connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString());
-
-
-			/* START BAD CODE */
-			// Execute the query
-			logger.info("Creating the Statement");
-			String sqlQuery = "select username, password, password_hint, created_at, last_login, real_name, blab_name from users where username='"
-					+ username + "';";
-			sqlStatement = connect.createStatement();
-			logger.info("Execute the Statement");
-			ResultSet result = sqlStatement.executeQuery(sqlQuery);
-			/* END BAD CODE */
-			/* START GOOD CODE
-			String sqlQuery = "select * from users where username=? and password=?;";
-			logger.info("Preparing the PreparedStatement");
-			sqlStatement = connect.prepareStatement(sqlQuery);
-			logger.info("Setting parameters for the PreparedStatement");
-			sqlStatement.setString(1, username);
-			sqlStatement.setString(2, password);
-			logger.info("Executing the PreparedStatement");
-			ResultSet result = sqlStatement.executeQuery();
-			/* END GOOD CODE */
-
-
-
-			// Did we find exactly 1 user that matched?
-			if (result.first() && BCrypt.checkpw(password, result.getString("password"))) {
-				logger.info("User Found.");
-				// Remember the username as a courtesy.
-				Utils.setUsernameCookie(response, result.getString("username"));
-
-				// If the user wants us to auto-login, store the user details as a cookie.
-				if (remember != null) {
-					User currentUser = new User(result.getString("username"), result.getString("password_hint"),
-							result.getTimestamp("created_at"), result.getTimestamp("last_login"),
-							result.getString("real_name"), result.getString("blab_name"));
-
-					UserFactory.updateInResponse(currentUser, response);
+			try (Connection connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString())) {
+				// Execute the query
+				try {
+					logger.info("Creating the PreparedStatement");
+				} catch (Exception e) {
+					logger.error(e);
 				}
+				String sqlQuery = "select username, password, password_hint, created_at, last_login, real_name, blab_name from users where username=?";
+				try (PreparedStatement sqlStatement = connect.prepareStatement(sqlQuery)) {
+					sqlStatement.setString(1, username);
+					try {
+						logger.info("Execute the PreparedStatement");
+					} catch (Exception e) {
+						logger.error(e);
+					}
+					try (ResultSet result = sqlStatement.executeQuery()) {
 
-				Utils.setSessionUserName(req, response, result.getString("username"));
+						// Did we find exactly 1 user that matched?
+						if (result.first() && BCrypt.checkpw(password, result.getString("password"))) {
+							try {
+								logger.info("User Found.");
+							} catch (Exception e) {
+								logger.error(e);
+							}
+							// Remember the username as a courtesy.
+							Utils.setUsernameCookie(response, result.getString("username"));
 
-				// Update last login timestamp
-				PreparedStatement update = connect.prepareStatement("UPDATE users SET last_login=NOW() WHERE username=?;");
-				update.setString(1, result.getString("username"));
-				update.execute();
-			} else {
-				// Login failed...
-				logger.info("User Not Found");
-				model.addAttribute("error", "Login failed. Please try again.");
-				model.addAttribute("target", target);
-				nextView = "login";
+							// If the user wants us to auto-login, store the user details as a cookie.
+							if (remember != null) {
+								User currentUser = new User(result.getString("username"), result.getString("password_hint"),
+										result.getTimestamp("created_at"), result.getTimestamp("last_login"),
+										result.getString("real_name"), result.getString("blab_name"));
+
+								UserFactory.updateInResponse(currentUser, response);
+							}
+
+							Utils.setSessionUserName(req, response, result.getString("username"));
+
+							// Update last login timestamp
+							try (PreparedStatement update = connect.prepareStatement("UPDATE users SET last_login=NOW() WHERE username=?")) {
+								update.setString(1, result.getString("username"));
+								update.execute();
+							}
+						} else {
+							// Login failed...
+							try {
+								logger.info("User Not Found");
+							} catch (Exception e) {
+								logger.error(e);
+							}
+							model.addAttribute("error", "Login failed. Please try again.");
+							model.addAttribute("target", target);
+							nextView = "login";
+						}
+					}
+				}
 			}
 		} catch (SQLException exceptSql) {
 			logger.error(exceptSql);
-			model.addAttribute("error", exceptSql.getMessage() + "<br/>" + displayErrorForWeb(exceptSql));
+			model.addAttribute("error", "An error occurred during login. Please try again.");
 			model.addAttribute("target", target);
 			nextView = "login";
 		} catch (ClassNotFoundException cnfe) {
 			logger.error(cnfe);
-			model.addAttribute("error", cnfe.getMessage());
+			model.addAttribute("error", "An error occurred during login. Please try again.");
 			model.addAttribute("target", target);
-
-		} finally {
-			try {
-				if (sqlStatement != null) {
-					sqlStatement.close();
-				}
-			} catch (SQLException exceptSql) {
-				logger.error(exceptSql);
-				model.addAttribute("error", exceptSql.getMessage());
-				model.addAttribute("target", target);
-			}
-			try {
-				if (connect != null) {
-					connect.close();
-				}
-			} catch (SQLException exceptSql) {
-				logger.error(exceptSql);
-				model.addAttribute("error", exceptSql.getMessage());
-				model.addAttribute("target", target);
-			}
 		}
 
 		// Redirect to the appropriate place based on login actions above
-		logger.info("Redirecting to view: " + nextView);
+		try {
+			logger.info("Redirecting to view: " + URLEncoder.encode(Objects.toString(nextView, ""), "UTF-8"));
+		} catch (UnsupportedEncodingException e) {
+			logger.error(e);
+		}
 		return nextView;
 	}
 
 	@RequestMapping(value = "/password-hint", method = RequestMethod.GET)
 	@ResponseBody
 	public String showPasswordHint(String username) {
-		logger.info("Entering password-hint with username: " + username);
+		try {
+			logger.info("Entering password-hint with username: " + URLEncoder.encode(Objects.toString(username, ""), "UTF-8"));
+		} catch (UnsupportedEncodingException e) {
+			logger.error(e);
+		}
 
 		if (username == null || username.isEmpty()) {
 			return "No username provided, please type in your username first";
@@ -256,27 +249,40 @@ public class UserController {
 		try {
 			Class.forName("com.mysql.jdbc.Driver");
 
-			Connection connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString());
-
-			String sql = "SELECT password_hint FROM users WHERE username = '" + username + "'";
-			logger.info(sql);
-			Statement statement = connect.createStatement();
-			ResultSet result = statement.executeQuery(sql);
-			if (result.first()) {
-				String password = result.getString("password_hint");
-				String formatString = "Username '" + username + "' has password: %.2s%s";
-				logger.info(formatString);
-				return String.format(
-						formatString,
-						password,
-						String.format("%0" + (password.length() - 2) + "d", 0).replace("0", "*"));
-			} else {
-				return "No password found for " + username;
+			try (Connection connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString())) {
+				String sql = "SELECT password_hint FROM users WHERE username = ?";
+				try {
+					logger.info("Executing password hint query");
+				} catch (Exception e) {
+					logger.error(e);
+				}
+				try (PreparedStatement statement = connect.prepareStatement(sql)) {
+					statement.setString(1, username);
+					try (ResultSet result = statement.executeQuery()) {
+						if (result.first()) {
+							String password = result.getString("password_hint");
+							try {
+								String safeUsername = URLEncoder.encode(Objects.toString(username, ""), "UTF-8");
+								String formatString = "Username '" + safeUsername + "' has password: %.2s%s";
+								logger.info(formatString);
+							} catch (UnsupportedEncodingException e) {
+								logger.error(e);
+							}
+							return String.format(
+									"Username '%s' has password: %.2s%s",
+									Encode.forHtml(username),
+									password,
+									String.format("%0" + (password.length() - 2) + "d", 0).replace("0", "*"));
+						} else {
+							return "No password found for " + Encode.forHtml(username);
+						}
+					}
+				}
 			}
 		} catch (ClassNotFoundException e) {
-			e.printStackTrace();
+			logger.error(e);
 		} catch (SQLException e) {
-			e.printStackTrace();
+			logger.error(e);
 		}
 
 		return "ERROR!";
@@ -315,19 +321,26 @@ public class UserController {
 		Utils.setSessionUserName(httpRequest, httpResponse, username);
 
 		// Get the Database Connection
-		logger.info("Creating the Database connection");
+		try {
+			logger.info("Creating the Database connection");
+		} catch (Exception e) {
+			logger.error(e);
+		}
 		try {
 			Class.forName("com.mysql.jdbc.Driver");
-			Connection connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString());
-
-			String sql = "SELECT username FROM users WHERE username = '" + username + "'";
-			Statement statement = connect.createStatement();
-			ResultSet result = statement.executeQuery(sql);
-			if (result.first()) {
-				model.addAttribute("error", "Username '" + username + "' already exists!");
-				return "register";
-			} else {
-				return "register-finish";
+			try (Connection connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString())) {
+				String sql = "SELECT username FROM users WHERE username = ?";
+				try (PreparedStatement statement = connect.prepareStatement(sql)) {
+					statement.setString(1, username);
+					try (ResultSet result = statement.executeQuery()) {
+						if (result.first()) {
+							model.addAttribute("error", "Username '" + username + "' already exists!");
+							return "register";
+						} else {
+							return "register-finish";
+						}
+					}
+				}
 			}
 		} catch (SQLException | ClassNotFoundException ex) {
 			logger.error(ex);
@@ -363,51 +376,40 @@ public class UserController {
 			return "register";
 		}
 
-		Connection connect = null;
-		Statement sqlStatement = null;
-
 		try {
 			// Get the Database Connection
-			logger.info("Creating the Database connection");
+			try {
+				logger.info("Creating the Database connection");
+			} catch (Exception e) {
+				logger.error(e);
+			}
 			Class.forName("com.mysql.jdbc.Driver");
-			connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString());
+			try (Connection connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString())) {
+				/* START EXAMPLE VULNERABILITY */
+				// Execute the query
+				String mysqlCurrentDateTime = (new SimpleDateFormat("yyyy-MM-dd HH:mm:ss"))
+						.format(Calendar.getInstance().getTime());
+				String query = "insert into users (username, password, created_at, real_name, blab_name) values(?, ?, ?, ?, ?)";
 
-			/* START EXAMPLE VULNERABILITY */
-			// Execute the query
-			String mysqlCurrentDateTime = (new SimpleDateFormat("yyyy-MM-dd HH:mm:ss"))
-					.format(Calendar.getInstance().getTime());
-			StringBuilder query = new StringBuilder();
-			query.append("insert into users (username, password, created_at, real_name, blab_name) values(");
-			query.append("'" + username + "',");
-			query.append("'" + BCrypt.hashpw(password, BCrypt.gensalt()) + "',");
-			query.append("'" + mysqlCurrentDateTime + "',");
-			query.append("'" + realName + "',");
-			query.append("'" + blabName + "'");
-			query.append(");");
+				try (PreparedStatement sqlStatement = connect.prepareStatement(query)) {
+					sqlStatement.setString(1, username);
+					sqlStatement.setString(2, BCrypt.hashpw(password, BCrypt.gensalt()));
+					sqlStatement.setString(3, mysqlCurrentDateTime);
+					sqlStatement.setString(4, realName);
+					sqlStatement.setString(5, blabName);
+					sqlStatement.execute();
+					try {
+						logger.info("User registration completed");
+					} catch (Exception e) {
+						logger.error(e);
+					}
+				}
+				/* END EXAMPLE VULNERABILITY */
 
-			sqlStatement = connect.createStatement();
-			sqlStatement.execute(query.toString());
-			logger.info(query.toString());
-			/* END EXAMPLE VULNERABILITY */
-
-			emailUser(username);
+				emailUser(username);
+			}
 		} catch (SQLException | ClassNotFoundException ex) {
 			logger.error(ex);
-		} finally {
-			try {
-				if (sqlStatement != null) {
-					sqlStatement.close();
-				}
-			} catch (SQLException exceptSql) {
-				logger.error(exceptSql);
-			}
-			try {
-				if (connect != null) {
-					connect.close();
-				}
-			} catch (SQLException exceptSql) {
-				logger.error(exceptSql);
-			}
 		}
 
 		return Utils.redirect("login?username=" + username);
@@ -431,15 +433,24 @@ public class UserController {
 			message.addRecipient(Message.RecipientType.TO, new InternetAddress(to));
 
 			/* START EXAMPLE VULNERABILITY */
-			message.setSubject(env.getProperty("mail.subject.new_user") + " " + username);
+			try {
+				String safeUsername = URLEncoder.encode(Objects.toString(username, ""), "UTF-8");
+				message.setSubject(env.getProperty("mail.subject.new_user") + " " + safeUsername);
+			} catch (UnsupportedEncodingException e) {
+				message.setSubject(env.getProperty("mail.subject.new_user"));
+			}
 			/* END EXAMPLE VULNERABILITY */
 
-			message.setText("A new VeraDemo user registered: " + username);
+			message.setText("A new VeraDemo user registered");
 
-			logger.info("Sending email to admin");
+			try {
+				logger.info("Sending email to admin");
+			} catch (Exception e) {
+				logger.error(e);
+			}
 			Transport.send(message);
 		} catch (MessagingException mex) {
-			mex.printStackTrace();
+			logger.error(mex);
 		}
 	}
 
@@ -457,78 +468,83 @@ public class UserController {
 			return Utils.redirect("login?target=profile");
 		}
 
-		Connection connect = null;
-		PreparedStatement myHecklers = null, myInfo = null;
 		String sqlMyHecklers = "SELECT users.username, users.blab_name, users.created_at "
 				+ "FROM users LEFT JOIN listeners ON users.username = listeners.listener "
 				+ "WHERE listeners.blabber=? AND listeners.status='Active';";
 
 		try {
-			logger.info("Getting Database connection");
+			try {
+				logger.info("Getting Database connection");
+			} catch (Exception e) {
+				logger.error(e);
+			}
 			Class.forName("com.mysql.jdbc.Driver");
-			connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString());
+			try (Connection connect = DriverManager.getConnection(Constants.create().getJdbcConnectionString())) {
+				// Find the Blabbers that this user listens to
+				try {
+					logger.info(sqlMyHecklers);
+				} catch (Exception e) {
+					logger.error(e);
+				}
+				try (PreparedStatement myHecklers = connect.prepareStatement(sqlMyHecklers)) {
+					myHecklers.setString(1, username);
+					try (ResultSet myHecklersResults = myHecklers.executeQuery()) {
+						List<Blabber> hecklers = new ArrayList<Blabber>();
+						while (myHecklersResults.next()) {
+							Blabber heckler = new Blabber();
+							heckler.setUsername(myHecklersResults.getString(1));
+							heckler.setBlabName(myHecklersResults.getString(2));
+							heckler.setCreatedDate(myHecklersResults.getDate(3));
+							hecklers.add(heckler);
+						}
 
-			// Find the Blabbers that this user listens to
-			logger.info(sqlMyHecklers);
-			myHecklers = connect.prepareStatement(sqlMyHecklers);
-			myHecklers.setString(1, username);
-			ResultSet myHecklersResults = myHecklers.executeQuery();
+						// Get the audit trail for this user
+						ArrayList<String> events = new ArrayList<String>();
 
-			List<Blabber> hecklers = new ArrayList<Blabber>();
-			while (myHecklersResults.next()) {
-				Blabber heckler = new Blabber();
-				heckler.setUsername(myHecklersResults.getString(1));
-				heckler.setBlabName(myHecklersResults.getString(2));
-				heckler.setCreatedDate(myHecklersResults.getDate(3));
-				hecklers.add(heckler);
+						/* START EXAMPLE VULNERABILITY */
+						String sqlMyEvents = "select event from users_history where blabber=? ORDER BY eventid DESC";
+						try {
+							logger.info("Executing user history query");
+						} catch (Exception e) {
+							logger.error(e);
+						}
+						try (PreparedStatement sqlStatement = connect.prepareStatement(sqlMyEvents)) {
+							sqlStatement.setString(1, username);
+							try (ResultSet userHistoryResult = sqlStatement.executeQuery()) {
+								/* END EXAMPLE VULNERABILITY */
+
+								while (userHistoryResult.next()) {
+									events.add(userHistoryResult.getString(1));
+								}
+
+								// Get the users information
+								String sql = "SELECT username, real_name, blab_name FROM users WHERE username = ?";
+								try {
+									logger.info("Executing user info query");
+								} catch (Exception e) {
+									logger.error(e);
+								}
+								try (PreparedStatement myInfo = connect.prepareStatement(sql)) {
+									myInfo.setString(1, username);
+									try (ResultSet myInfoResults = myInfo.executeQuery()) {
+										myInfoResults.next();
+
+										// Send these values to our View
+										model.addAttribute("hecklers", hecklers);
+										model.addAttribute("events", events);
+										model.addAttribute("username", myInfoResults.getString("username"));
+										model.addAttribute("image", getProfileImageNameFromUsername(myInfoResults.getString("username")));
+										model.addAttribute("realName", myInfoResults.getString("real_name"));
+										model.addAttribute("blabName", myInfoResults.getString("blab_name"));
+									}
+								}
+							}
+						}
+					}
+				}
 			}
-
-			// Get the audit trail for this user
-			ArrayList<String> events = new ArrayList<String>();
-
-			/* START EXAMPLE VULNERABILITY */
-			String sqlMyEvents = "select event from users_history where blabber=\"" + username
-					+ "\" ORDER BY eventid DESC; ";
-			logger.info(sqlMyEvents);
-			Statement sqlStatement = connect.createStatement();
-			ResultSet userHistoryResult = sqlStatement.executeQuery(sqlMyEvents);
-			/* END EXAMPLE VULNERABILITY */
-
-			while (userHistoryResult.next()) {
-				events.add(userHistoryResult.getString(1));
-			}
-
-			// Get the users information
-			String sql = "SELECT username, real_name, blab_name FROM users WHERE username = '" + username + "'";
-			logger.info(sql);
-			myInfo = connect.prepareStatement(sql);
-			ResultSet myInfoResults = myInfo.executeQuery();
-			myInfoResults.next();
-
-			// Send these values to our View
-			model.addAttribute("hecklers", hecklers);
-			model.addAttribute("events", events);
-			model.addAttribute("username", myInfoResults.getString("username"));
-			model.addAttribute("image", getProfileImageNameFromUsername(myInfoResults.getString("username")));
-			model.addAttribute("realName", myInfoResults.getString("real_name"));
-			model.addAttribute("blabName", myInfoResults.getString("blab_name"));
 		} catch (SQLException | ClassNotFoundException ex) {
 			logger.error(ex);
-		} finally {
-			try {
-				if (myHecklers != null) {
-					myHecklers.close();
-				}
-			} catch (SQLException exceptSql) {
-				logger.error(exceptSql);
-			}
-			try {
-				if (connect != null) {
-					connect.close();
-				}
-			} catch (SQLException exceptSql) {
-				logger.error(exceptSql);
-			}
 		}
 
 		return "profile";
@@ -553,7 +569,11 @@ public class UserController {
 			return "{\"message\": \"<script>alert('Error - please login');</script>\"}";
 		}
 
-		logger.info("User is Logged In - continuing... UA=" + request.getHeader("User-Agent") + " U=" + sessionUsername);
+		try {
+			logger.info("User is Logged In - continuing... UA=" + URLEncoder.encode(Objects.toString(request.getHeader("User-Agent"), ""), "UTF-8") + " U=" + URLEncoder.encode(Objects.toString(sessionUsername, ""), "UTF-8"));
+		} catch (UnsupportedEncodingException e) {
+			logger.error(e);
+		}
 
 		String oldUsername = sessionUsername;
 
@@ -659,7 +679,11 @@ public class UserController {
 			@RequestParam(value = "image", required = true) String imageName,
 			HttpServletRequest request,
 			HttpServletResponse response) {
-		logger.info("Entering downloadImage");
+		try {
+			logger.info("Entering downloadImage");
+		} catch (Exception e) {
+			logger.error(e);
+		}
 
 		// Ensure user is logged in
 		String sessionUsername = (String) request.getSession().getAttribute("username");
@@ -669,11 +693,19 @@ public class UserController {
 			return Utils.redirect("login?target=profile");
 		}
 
-		logger.info("User is Logged In - continuing... UA=" + request.getHeader("User-Agent") + " U=" + sessionUsername);
+		try {
+			logger.info("User is Logged In - continuing... UA=" + URLEncoder.encode(Objects.toString(request.getHeader("User-Agent"), ""), "UTF-8") + " U=" + URLEncoder.encode(Objects.toString(sessionUsername, ""), "UTF-8"));
+		} catch (UnsupportedEncodingException e) {
+			logger.error(e);
+		}
 
 		String path = context.getRealPath("/resources/images") + File.separator + imageName;
 
-		logger.info("Fetching profile image: " + path);
+		try {
+			logger.info("Fetching profile image: " + URLEncoder.encode(Objects.toString(path, ""), "UTF-8"));
+		} catch (UnsupportedEncodingException e) {
+			logger.error(e);
+		}
 
 		InputStream inputStream = null;
 		OutputStream outStream = null;
@@ -687,12 +719,18 @@ public class UserController {
 				// set to binary type if MIME mapping not found
 				mimeType = "application/octet-stream";
 			}
-			logger.info("MIME type: " + mimeType);
+			try {
+				logger.info("MIME type: " + URLEncoder.encode(Objects.toString(mimeType, ""), "UTF-8"));
+			} catch (UnsupportedEncodingException e) {
+				logger.error(e);
+			}
 
 			// Set content attributes for the response
-			response.setContentType(mimeType);
+			String safeMimeType = mimeType.replace("\r", "").replace("\n", "");
+			response.setContentType(safeMimeType);
 			response.setContentLength((int) downloadFile.length());
-			response.setHeader("Content-Disposition", "attachment; filename=" + imageName);
+			String safeImageName = imageName.replace("\r", "").replace("\n", "");
+			response.setHeader("Content-Disposition", "attachment; filename=" + safeImageName);
 
 			// get output stream of the response
 			outStream = response.getOutputStream();
@@ -772,7 +810,11 @@ public class UserController {
 			}
 		}
 
-		logger.info("Username: " + username + " already exists. Try again.");
+		try {
+			logger.info("Username: " + URLEncoder.encode(Objects.toString(username, ""), "UTF-8") + " already exists. Try again.");
+		} catch (UnsupportedEncodingException e) {
+			logger.error(e);
+		}
 		return true;
 	}
 
@@ -808,7 +850,11 @@ public class UserController {
 					"UPDATE listeners SET listener=? WHERE listener=?",
 					"UPDATE users_history SET blabber=? WHERE blabber=?" };
 			for (String sql : sqlStrQueries) {
-				logger.info("Preparing the Prepared Statement: " + sql);
+				try {
+					logger.info("Preparing the Prepared Statement: " + URLEncoder.encode(Objects.toString(sql, ""), "UTF-8"));
+				} catch (UnsupportedEncodingException e) {
+					logger.error(e);
+				}
 				sqlUpdateQueries.add(connect.prepareStatement(sql));
 			}
 
@@ -904,15 +950,19 @@ public class UserController {
 			message.addRecipient(Message.RecipientType.TO, new InternetAddress(to));
 
 			/* START EXAMPLE VULNERABILITY */
-			message.setSubject("Error detected: " + t.getMessage());
+			message.setSubject("Error detected");
 			/* END EXAMPLE VULNERABILITY */
 
-			message.setText(t.getMessage() + "<br>" + properties.getProperty("test") + displayErrorForWeb(t));
+			message.setText("An error occurred in the application");
 
-			logger.info("Sending email to admin");
+			try {
+				logger.info("Sending email to admin");
+			} catch (Exception e) {
+				logger.error(e);
+			}
 			Transport.send(message);
 		} catch (MessagingException mex) {
-			mex.printStackTrace();
+			logger.error(mex);
 		}
 	}
 }
