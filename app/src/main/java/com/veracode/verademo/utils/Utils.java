@@ -52,8 +52,18 @@ public class Utils {
 	}
 
 	public static void setCookie(HttpServletResponse response, String name, String value) {
-		response.addCookie(new Cookie(name, value));
+		// Sanitize value to prevent HTTP Response Splitting (CWE-113)
+		String sanitizedValue = sanitizeCookieValue(value);
+		response.addCookie(new Cookie(name, sanitizedValue));
 		upgradeCookieSecurityForHttpsIfRequired(response);
+	}
+
+	private static String sanitizeCookieValue(String value) {
+		if (value == null) {
+			return null;
+		}
+		// Remove carriage return (\r) and line feed (\n) characters to prevent HTTP response splitting
+		return value.replaceAll("[\r\n]", "");
 	}
 
 	public static String redirect(String destination) {
