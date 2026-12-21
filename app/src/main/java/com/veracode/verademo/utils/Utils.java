@@ -52,7 +52,10 @@ public class Utils {
 	}
 
 	public static void setCookie(HttpServletResponse response, String name, String value) {
-		response.addCookie(new Cookie(name, value));
+		// Sanitize name and value to prevent HTTP Response Splitting (CWE-113)
+		String sanitizedName = name != null ? name.replaceAll("[\\r\\n]", "") : "";
+		String sanitizedValue = value != null ? value.replaceAll("[\\r\\n]", "") : "";
+		response.addCookie(new Cookie(sanitizedName, sanitizedValue));
 		upgradeCookieSecurityForHttpsIfRequired(response);
 	}
 
